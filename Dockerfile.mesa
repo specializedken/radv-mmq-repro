@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1
+ARG BASE=llama-debug:plain
+# Mesa (RADV only) built from git, to answer "does it still happen on current Mesa main?".
+# Puts Mesa main on top of the image built from Dockerfile.repro:
+#   docker build -f Dockerfile.mesa --build-arg BASE=mmq-repro -t mmq-repro:mesa-main .
+#   docker run --rm --device /dev/dri --group-add $(stat -c %g /dev/dri/renderD128) mmq-repro:mesa-main q4_K 2688 384 1024 3 6000
+FROM ubuntu:26.04 AS mesa-builder
+ARG MESA_REF=main
+ARG JOBS=4
+RUN . /etc/os-release && (sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources || true) \
+    && apt-get update && apt-get install -y --no-install-recommends git ca-certificates meson ninja-build pkg-config python3-mako python3-yaml python3-ply \
+       bison flex glslang-tools libdrm-dev libvulkan-dev libexpat1-dev zlib1g-dev libzstd-dev libelf-dev libwayland-dev wayland-protocols \
+       libx11-xcb-dev libxcb-dri3-dev libxcb-present-dev libxshmfence-dev libxcb-shm0-dev libxrandr-dev libxcb-randr0-dev libxcb-sync-dev libxcb-xfixes0-dev \
+       llvm-22-dev clang-22 libclang-22-dev libclang-cpp22-dev libclc-22-dev libllvmspirvlib-22-dev spirv-tools spirv-headers build-essential cmake \
+       python3-packaging python3-pycparser libwayland-egl-backend-dev \
+    && (apt-get build-dep -y mesa || true) && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 --branch ${MESA_REF} https://gitlab.freedesktop.org/mesa/mesa.git /mesa || git clone https://gitlab.freedesktop.org/mesa/mesa.git /mesa
+WORKDIR /mesa
+RUN git rev-parse HEAD > /mesa-rev.txt \
+    && export LLVM_CONFIG=llvm-config-22 PATH=/usr/lib/llvm-22/bin:$PATH && meson setup build --prefix=/opt/mesa -Dbuildtype=release -Dvulkan-drivers=amd -Dgallium-drivers= -Dglx=disabled -Degl=disabled -Dgbm=disabled \
+       -Dgles1=disabled -Dgles2=disabled -Dopengl=false -Dvalgrind=disabled -Dlibunwind=disabled -Dllvm=enabled -Dvideo-codecs= -Dvulkan-layers= -Dtools= -Dplatforms=wayland,x11 \
+    && ninja -C build -j${JOBS} && ninja -C build install
+
+FROM ${BASE}
+COPY --from=mesa-builder /opt/mesa /opt/mesa
+COPY --from=mesa-builder /mesa-rev.txt /opt/mesa/REV
+RUN apt-get update && apt-get install -y --no-install-recommends libdrm-amdgpu1 libelf1t64 libzstd1 libexpat1 libwayland-client0 libx11-xcb1 libxcb-dri3-0 libxcb-present0 libxshmfence1 libxcb-sync1 libxcb-randr0 libxcb-xfixes0 libxcb-shm0 && rm -rf /var/lib/apt/lists/*
+ENV VK_DRIVER_FILES=/opt/mesa/share/vulkan/icd.d/radeon_icd.x86_64.json LD_LIBRARY_PATH=/opt/mesa/lib/x86_64-linux-gnu

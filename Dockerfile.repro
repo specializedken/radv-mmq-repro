@@ -1,0 +1,23 @@
+# Self-contained build of mmq-repro against ggml's Vulkan backend, with Ubuntu 26.04's Mesa (26.2.x).
+#   docker build -f Dockerfile.repro -t mmq-repro .
+#   docker run --rm --device /dev/dri --group-add $(stat -c %g /dev/dri/renderD128) mmq-repro q4_K 2688 384 1024 3 6000
+FROM ubuntu:26.04 AS builder
+ARG LLAMA_REF=557d16642f31c0de2a1781b6b5a2d9ab403e83c3
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential cmake ninja-build git ca-certificates libvulkan-dev glslc spirv-headers \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+RUN git init -q . && git fetch --depth 1 https://github.com/ggml-org/llama.cpp ${LLAMA_REF} && git checkout -q FETCH_HEAD
+RUN cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON -DGGML_NATIVE=OFF \
+        -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF \
+    && cmake --build build --target ggml
+COPY mmq-repro.cpp .
+RUN g++ -O2 -std=c++17 -Iggml/include mmq-repro.cpp -o build/bin/mmq-repro -Lbuild/bin -lggml -lggml-base -lggml-cpu -Wl,-rpath-link,build/bin
+
+FROM ubuntu:26.04
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libvulkan1 mesa-vulkan-drivers \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /src/build/bin/*.so* /usr/local/lib/
+COPY --from=builder /src/build/bin/mmq-repro /usr/local/bin/
+RUN ldconfig
+ENTRYPOINT ["mmq-repro"]
